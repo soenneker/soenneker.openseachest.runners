@@ -27,7 +27,7 @@
         <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
         <PackageReference Include="Soenneker.Managers.Runners" Version="11.0.2875" />
         <PackageReference Include="Soenneker.Utils.File.Download" Version="11.0.1951" />
-        <PackageReference Include="Soenneker.Compression.Tar.XZ" Version="11.0.536" />
+        <PackageReference Include="Soenneker.Compression.Tar.XZ" Version="11.0.538" />
     </ItemGroup>
 </Project>
 
