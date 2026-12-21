@@ -25,21 +25,37 @@ public sealed class FileOperationsUtil(IConfiguration configuration, IServicePro
     IFileDownloadUtil fileDownloadUtil, IFileUtil fileUtil, IDirectoryUtil directoryUtil, ITarXZUtil tarXzUtil,
     ILogger<FileOperationsUtil> logger) : IFileOperationsUtil
 {
+    private static readonly (string Rid, string Suffix)[] _targets = new[] { ("win-x64", "-win-x64.zip"), ("win-arm64", "-win-ARM64.zip"),
+                         ("linux-x64", "-linux-x86_64-portable.tar.xz"), ("linux-arm64", "-linux-aarch64-portable.tar.xz") };
+    private static readonly string[] _tools = ["Info", "SMART", "PowerControl"];
+
     public async ValueTask Process(CancellationToken cancellationToken = default)
     {
         IReadOnlyList<Release> releases = await releasesUtil.GetAll("Seagate", "openSeaChest", cancellationToken);
-        Release release = releases.Where(r => r.Draft == false && r.Prerelease == false)
-            .OrderByDescending(r => r.PublishedAt ?? r.CreatedAt).FirstOrDefault()
-            ?? throw new InvalidOperationException("No stable openSeaChest release was found.");
+        Release? release = null;
+        for (int i = 0; i < releases.Count; i++)
+        {
+            Release candidate = releases[i];
+            if (candidate.Draft != false || candidate.Prerelease != false)
+                continue;
+
+            var published = candidate.PublishedAt ?? candidate.CreatedAt;
+            var latest = release?.PublishedAt ?? release?.CreatedAt;
+            if (release is null || (published.HasValue && (!latest.HasValue || published > latest)))
+                release = candidate;
+        }
+
+        if (release is null)
+            throw new InvalidOperationException("No stable openSeaChest release was found.");
         string tag = release.TagName ?? throw new InvalidOperationException("Release tag is missing.");
-        logger.LogInformation("Latest upstream openSeaChest release: {Tag}", tag);
+        if (logger.IsEnabled(LogLevel.Information))
+            logger.LogInformation("Latest upstream openSeaChest release: {Tag}", tag);
         string temporary = await directoryUtil.CreateTempDirectory(cancellationToken);
         string staged = Path.Combine(temporary, "staged");
         try
         {
             await directoryUtil.Create(staged, cancellationToken: cancellationToken);
-            foreach ((string rid, string suffix) in new[] { ("win-x64", "-win-x64.zip"), ("win-arm64", "-win-ARM64.zip"),
-                         ("linux-x64", "-linux-x86_64-portable.tar.xz"), ("linux-arm64", "-linux-aarch64-portable.tar.xz") })
+            foreach ((string rid, string suffix) in _targets)
             {
                 ReleaseAsset asset = release.Assets?.Single(a => a.Name?.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) == true)
                     ?? throw new InvalidDataException($"Release {tag} has no assets.");
@@ -51,7 +67,7 @@ public sealed class FileOperationsUtil(IConfiguration configuration, IServicePro
                         throw new InvalidOperationException($"Unsupported release digest: {digest}");
                     await using FileStream stream = fileUtil.OpenRead(archive);
                     string actual = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken));
-                    if (!actual.Equals(digest[7..], StringComparison.OrdinalIgnoreCase))
+                    if (!actual.AsSpan().Equals(digest.AsSpan(7), StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException($"Checksum mismatch for {rid}.");
                 }
                 string extracted = Path.Combine(temporary, rid);
@@ -61,12 +77,13 @@ public sealed class FileOperationsUtil(IConfiguration configuration, IServicePro
                 else
                     await tarXzUtil.DecompressAndExtract(archive, extracted, cancellationToken: cancellationToken);
                 string extension = rid.StartsWith("win-") ? ".exe" : "";
+                string basicsName = "openSeaChest_Basics" + extension;
                 string basics = (await fileUtil.GetAllFileNamesInDirectoryRecursively(extracted, cancellationToken: cancellationToken))
-                    .Single(path => Path.GetFileName(path) == "openSeaChest_Basics" + extension);
+                    .Single(path => Path.GetFileName(path.AsSpan()).SequenceEqual(basicsName));
                 string source = Path.GetDirectoryName(basics)!;
                 string destination = Path.Combine(staged, rid);
                 await directoryUtil.CopyDirectory(source, destination, cancellationToken: cancellationToken);
-                foreach (string tool in new[] { "Info", "SMART", "PowerControl" })
+                foreach (string tool in _tools)
                     if (!await fileUtil.Exists(Path.Combine(destination, "openSeaChest_" + tool + extension), cancellationToken))
                         throw new InvalidDataException($"Release {tag} is missing {tool} for {rid}.");
             }
